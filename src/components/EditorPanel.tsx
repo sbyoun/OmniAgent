@@ -4,7 +4,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { markedMath } from "../markdownMath";
 import { fsDownload, fsReadBase64, fsReadFile, fsWriteFile } from "../ipc";
-import { activeFont, primaryFamily, useSettings } from "../settings";
+import { activeFont, getSettings, primaryFamily, setSetting, useSettings } from "../settings";
 
 marked.use(markedMath);
 
@@ -50,6 +50,7 @@ export function EditorPanel({ host, path, onClose, height }: Props) {
   const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
   const settings = useSettings();
   const editorFont = activeFont(settings).mono;
+  const wordWrap = settings.editorWordWrap;
 
   useEffect(() => {
     return () => {
@@ -207,6 +208,10 @@ export function EditorPanel({ host, path, onClose, height }: Props) {
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () =>
       saveRef.current(),
     );
+    // ⌥Z, as in VS Code. Reads the live setting, since this closure outlives renders.
+    editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.KeyZ, () =>
+      setSetting("editorWordWrap", !getSettings().editorWordWrap),
+    );
   };
 
   // Monaco caches glyph widths, so a font change (View → Font) needs an
@@ -280,6 +285,19 @@ export function EditorPanel({ host, path, onClose, height }: Props) {
               onClick={() => setPreview((v) => !v)}
             >
               {preview ? "code" : "visibility"}
+            </span>
+          )}
+          {path && !readOnly && !preview && (
+            <span
+              className={`material-symbols-outlined text-[14px] cursor-pointer ${
+                wordWrap
+                  ? "text-primary"
+                  : "text-on-surface-variant hover:text-on-surface"
+              }`}
+              title={wordWrap ? "Word wrap on — click to scroll long lines (⌥Z)" : "Wrap long lines to the pane (⌥Z)"}
+              onClick={() => setSetting("editorWordWrap", !wordWrap)}
+            >
+              wrap_text
             </span>
           )}
           {path && !readOnly && (
@@ -443,6 +461,8 @@ export function EditorPanel({ host, path, onClose, height }: Props) {
               scrollBeyondLastLine: false,
               automaticLayout: true,
               padding: { top: 8 },
+              wordWrap: wordWrap ? "on" : "off",
+              wrappingIndent: "same",
             }}
           />
         )}

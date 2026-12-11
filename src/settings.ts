@@ -22,6 +22,11 @@ export interface Settings {
    * header keeps its accent either way.
    */
   activePodBorder: boolean;
+  /**
+   * Soft-wrap long lines at the editor's width instead of scrolling
+   * sideways. Toggled from the editor header or ⌥Z, and shared by every pod.
+   */
+  editorWordWrap: boolean;
 }
 
 const DEFAULTS: Settings = {
@@ -29,6 +34,7 @@ const DEFAULTS: Settings = {
   font: "default",
   customFonts: [],
   activePodBorder: true,
+  editorWordWrap: false,
 };
 
 /**
