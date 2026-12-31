@@ -84,7 +84,16 @@ const PATH_RE = new RegExp(
  * there is no telling the two apart, and the click tries both.
  */
 const PARTICLE_RE =
-  /(?<=[A-Za-z0-9_)\]/])(?:에서|에게|에|으로|로|을|를|이|가|은|는|의|와|과|도|만|부터|까지|처럼|보다|라고|이라고|이나|나|이랑|랑|하고|입니다|이다|이며|이고|인데|서|인){1,3}$/;
+  /(?<=[A-Za-z0-9_)\]/])(?:에서|에게|에|으로|로|을|를|이|가|은|는|의|와|과|도|만|부터|까지|처럼|보다|이라고|라고|이라는|라는|이라면|라면|이라서|라서|이란|란|이나|나|이랑|랑|하고|입니다|이다|이며|이고|인데|서|인){1,3}$/;
+
+/**
+ * After a known extension the name is over, so whatever Hangul follows is the
+ * sentence, listed above or not.
+ */
+const AFTER_EXTENSION_RE = new RegExp(
+  `(?<=[^/]\\.(?:${EXTENSIONS}))\\p{Script=Hangul}+$`,
+  "u",
+);
 
 /** A quoted path keeps its spaces. */
 const QUOTED_RE = /(["'`])((?:~|\.{1,2})?\/[^"'`]+|[^"'`\s][^"'`]*\/[^"'`]+)\1/g;
@@ -156,7 +165,7 @@ export function findLinks(text: string): Link[] {
     // `ws://host/x` reads as `//host/x` to the path pattern; a path right
     // after a scheme's colon is a URL, not a file.
     if (taken(start) || /[:/]/.test(text[start - 1] ?? "")) continue;
-    const path = m[0].replace(PARTICLE_RE, "");
+    const path = m[0].replace(AFTER_EXTENSION_RE, "").replace(PARTICLE_RE, "");
     links.push({ kind: "path", start, end: start + path.length, text: path });
   }
   return links;
@@ -205,6 +214,6 @@ export function cleanPath(raw: string): string {
  * without an anchor (`app.ts#L12`).
  */
 export function candidates(p: string): string[] {
-  const bare = cleanPath(p.replace(/[\u3131-\u318E\uAC00-\uD7A3]{1,4}$/u, ""));
+  const bare = cleanPath(p.replace(/[\u3131-\u318E\uAC00-\uD7A3]+$/u, ""));
   return [...new Set([p, bare, bare.replace(/#.*$/, "")])].filter(Boolean);
 }
