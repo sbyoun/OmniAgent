@@ -40,6 +40,7 @@ import {
   releaseForwards,
   useForwards,
 } from "../forwards";
+import { minimizePod } from "../minimize";
 import { Explorer } from "./Explorer";
 import { EditorPanel } from "./EditorPanel";
 
@@ -140,6 +141,8 @@ export interface PodParams {
    * it. Shown on the tab so a small pod still says so.
    */
   dropped?: boolean;
+  /** Out of the grid and in the strip at the bottom (src/minimize.ts). */
+  minimized?: boolean;
   /** What the user called this pod, if anything. */
   name?: string;
   /**
@@ -474,6 +477,14 @@ export function PodTab(props: IDockviewPanelHeaderProps<PodParams>) {
           }
         >
           description
+        </span>
+        <span
+          className={iconClass(false)}
+          title="Minimize pod (keeps running; click it in the bottom strip to bring it back)"
+          onMouseDown={guard}
+          onClick={() => minimizePod(props.containerApi, props.api.id)}
+        >
+          minimize
         </span>
         <span
           className={iconClass(maximized)}

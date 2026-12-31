@@ -26,6 +26,7 @@ import { PodParams, PodTab, TerminalPod } from "./components/TerminalPod";
 import { Sessions } from "./components/Sessions";
 import { Ports } from "./components/Ports";
 import { useForwards } from "./forwards";
+import { isMinimized, keepActiveVisible, restorePod, visiblePods } from "./minimize";
 import { FontManager } from "./components/FontManager";
 
 const components = { terminal: TerminalPod };
@@ -50,6 +51,21 @@ interface FleetSummary {
   total: number;
 }
 
+/** A minimized pod, as the strip above the footer shows it. */
+interface TrayPod {
+  id: string;
+  label: string;
+  tone: "attention" | "working" | "idle" | "lost" | "ended";
+}
+
+const TRAY_DOT: Record<TrayPod["tone"], string> = {
+  attention: "bg-[#ffb960] animate-pulse",
+  working: "bg-secondary",
+  idle: "bg-outline",
+  lost: "bg-[#ffb960]",
+  ended: "bg-error",
+};
+
 export default function App() {
   const [hosts, setHosts] = useState<SshHost[]>([]);
   const [sidebar, setSidebar] = useState<"fleet" | "sessions" | "ports" | null>("fleet");
@@ -62,6 +78,24 @@ export default function App() {
     total: 0,
   });
   const apiRef = useRef<DockviewApi | null>(null);
+  const [tray, setTray] = useState<TrayPod[]>([]);
+  const syncTray = () => {
+    const next = (apiRef.current?.panels ?? []).filter(isMinimized).map((p): TrayPod => {
+      const prm = p.params as PodParams;
+      return {
+        id: p.id,
+        // Unnamed pods on one host all share a label; what runs in them differs.
+        label:
+          prm.name ||
+          [prm.label, prm.windows?.find((w) => w.active)?.name].filter(Boolean).join(" · "),
+        tone:
+          prm.status === "exited"
+            ? prm.dropped ? "lost" : "ended"
+            : prm.status === "running" ? (prm.activity ?? "idle") : "idle",
+      };
+    });
+    setTray((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+  };
   const [fontManagerOpen, setFontManagerOpen] = useState(false);
 
   useEffect(() => {
@@ -102,7 +136,7 @@ export default function App() {
       // client already gone and never reaches its kill-session branch.
       if (!e.shiftKey && e.code === "KeyW") {
         const active = api.activePanel;
-        if (!active) return;
+        if (!active || isMinimized(active)) return;
         e.preventDefault();
         void ptyDetach(active.id).then(() => active.api.close());
         return;
@@ -111,7 +145,7 @@ export default function App() {
       // Cycle pods. Match on e.code (the physical bracket keys) because Shift
       // turns the characters into { and }, and wrap around at both ends.
       if (e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight")) {
-        const panels = api.panels;
+        const panels = visiblePods(api);
         if (panels.length < 2) return;
         e.preventDefault();
         const current = api.activePanel?.id;
@@ -171,6 +205,7 @@ export default function App() {
   // pods) so the header always shows who is working and who is stuck.
   useEffect(() => {
     const t = setInterval(() => {
+      syncTray();
       const panels = apiRef.current?.panels ?? [];
       const s: FleetSummary = { working: 0, idle: 0, attention: 0, total: panels.length };
       for (const p of panels) {
@@ -237,6 +272,10 @@ export default function App() {
     const sync = () => setPodCount(event.api.panels.length);
     event.api.onDidRemovePanel(sync);
     event.api.onDidAddPanel(sync);
+    // Deferred: dockview is still settling which pod is active when it says so.
+    event.api.onDidActivePanelChange(() =>
+      queueMicrotask(() => keepActiveVisible(event.api)),
+    );
 
     // Restore the previous session: pods reopen with the same hosts and grid
     // arrangement, and each pod re-spawns its connection (remote pods reattach
@@ -266,6 +305,7 @@ export default function App() {
     // Persist every layout change (add/close/move/resize), debounced.
     let timer: number | undefined;
     event.api.onDidLayoutChange(() => {
+      syncTray();
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         void layoutWrite(JSON.stringify(event.api.toJSON())).catch(() => {});
@@ -278,7 +318,7 @@ export default function App() {
     const api = apiRef.current;
     if (!api) return;
     if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
-    const panels = [...api.panels];
+    const panels = visiblePods(api);
     if (panels.length < 2) return;
     try {
       // Gather every pod into the first group, then split back out.
@@ -317,13 +357,13 @@ export default function App() {
 
   /** COLS: every pod side by side as vertical columns (one row). */
   const applyColumns = () => {
-    const n = apiRef.current?.panels.length ?? 0;
+    const n = apiRef.current ? visiblePods(apiRef.current).length : 0;
     if (n > 0) applyGrid(n);
   };
 
   /** AUTO: balanced grid — 2+ rows once there are enough pods (≈√N cols). */
   const applyAuto = () => {
-    const n = apiRef.current?.panels.length ?? 0;
+    const n = apiRef.current ? visiblePods(apiRef.current).length : 0;
     if (n > 0) applyGrid(Math.ceil(Math.sqrt(n)));
   };
 
@@ -547,6 +587,25 @@ export default function App() {
             />
           </main>
         </div>
+
+        {/* Minimized pods: still running, one click from their old place. */}
+        {tray.length > 0 && (
+          <div className="shrink-0 border-t border-surface-container-highest bg-surface-container-lowest flex flex-wrap items-center gap-1.5 px-3 py-1">
+            {tray.map((p) => (
+              <button
+                key={p.id}
+                className={`flex items-center gap-1.5 max-w-[220px] px-2 py-1 rounded text-[11px] bg-surface-container-high hover:bg-surface-container-highest ${
+                  p.tone === "attention" ? "text-[#ffb960]" : "text-on-surface-variant hover:text-on-surface"
+                }`}
+                title={`Restore ${p.label}${p.tone === "attention" ? " — needs input" : ""}`}
+                onClick={() => apiRef.current && restorePod(apiRef.current, p.id)}
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${TRAY_DOT[p.tone]}`} />
+                <span className="truncate">{p.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Footer */}
         <footer className="h-tab-height shrink-0 border-t border-surface-container-highest bg-surface-container-low flex items-center justify-between px-3">
