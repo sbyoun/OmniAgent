@@ -289,6 +289,44 @@ export async function stat(host: string | null, path: string): Promise<PathInfo>
   return { exists: kind !== "none", is_dir: kind === "dir" };
 }
 
+/**
+ * `rel` inside each directory directly under `dir`, newest first. An agent
+ * started in a folder of projects prints paths relative to the project it is
+ * working on; one round trip answers for all of them.
+ */
+export async function findBelow(
+  host: string | null,
+  dir: string,
+  rel: string,
+): Promise<string[]> {
+  const base = dir.replace(/\/$/, "");
+  if (ownFs(host)) {
+    const names = await fs.readdir(dir).catch(() => [] as string[]);
+    const hits = await Promise.all(
+      names
+        .filter((name) => !name.startsWith("."))
+        .map(async (name) => {
+          const path = `${base}/${name}/${rel}`;
+          return fs.stat(path).then(
+            (s) => ({ path, at: s.mtimeMs }),
+            () => null,
+          );
+        }),
+    );
+    return hits
+      .filter((h) => h !== null)
+      .sort((a, b) => b.at - a.at)
+      .map((h) => h.path);
+  }
+  const r = shellQuote(rel);
+  const out = await run(
+    host,
+    `cd ${shellQuote(dir)} && set -- && for d in */; do [ -e "$d"${r} ] && set -- "$@" "$d"${r}; done; [ $# -gt 0 ] && ls -1dt -- "$@"`,
+    "utf8",
+  ).catch(() => "");
+  return out.split("\n").filter(Boolean).map((p) => `${base}/${p}`);
+}
+
 /** Default working directory for a pod's explorer. */
 export async function homeDir(host: string | null): Promise<string> {
   if (ownFs(host)) return homedir();

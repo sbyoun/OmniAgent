@@ -4,6 +4,7 @@ import {
 } from "dockview-react";
 import { useEffect, useRef, useState } from "react";
 import { ILink, Terminal } from "@xterm/xterm";
+import { candidates, cleanPath, findLinks, Link, parseServerUrl, pathGuesses, SERVER_URL_RE } from "../links";
 import { FitAddon } from "@xterm/addon-fit";
 import {
   BrowserClipboardProvider,
@@ -12,6 +13,7 @@ import {
 import {
   fsHomeDir,
   fsMkdir,
+  fsFindBelow,
   fsStat,
   fsUpload,
   openExternal,
@@ -151,44 +153,6 @@ export interface PodParams {
   editorHeight?: number;
 }
 
-/**
- * A server announcing itself: `http://localhost:5173/`, `127.0.0.1:8000`,
- * `0.0.0.0:3000`, `[::1]:8080` — or by an IP address, `http://10.0.0.5:7920/`,
- * which is what a program bound to the machine's own interface prints, and
- * which this machine may or may not be able to reach itself. Only with an
- * explicit port — a bare `localhost` is a word, not a server — and only
- * numeric hosts: a hostname with a port is more often a docs link than a
- * server that just started. The path rides along so the browser lands where
- * the program pointed.
- */
-const SERVER_URL_RE =
-  /(?:([a-z]+):\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})(\/[\w\-.~%/?#&=+:@!*,;]*)?/g;
-/** Schemes a browser can open; a `ws://` is a socket a page uses, not a page. */
-const BROWSER_SCHEMES = new Set(["http", "https", undefined]);
-
-/** Where to connect to, as seen from the machine that printed the address. */
-const targetOf = (printed: string) =>
-  /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])$/.test(printed) ? "localhost" : printed;
-
-/**
- * One match of SERVER_URL_RE as the parts the pod needs. The path is only
- * URL characters (ASCII — a Korean particle glued to the end of an address
- * in a sentence is prose, not path), and sentence punctuation that trails
- * it is dropped: `…/duck/.` ends a sentence, not a URL. `raw` is the text
- * actually treated as the address, for the link's extent.
- */
-function parseServerUrl(m: RegExpMatchArray) {
-  if (!BROWSER_SCHEMES.has(m[1])) return null;
-  const printedPath = m[4] ?? "";
-  // Trailing `*` is markdown emphasis closing around the address.
-  const path = printedPath.replace(/[.,;:!?*]+$/, "");
-  return {
-    raw: m[0].slice(0, m[0].length - (printedPath.length - path.length)),
-    target: targetOf(m[2]),
-    port: Number(m[3]),
-    path: path || "/",
-  };
-}
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
 /**
@@ -228,46 +192,6 @@ function Splitter({
   );
 }
 
-
-/**
- * Path-ish tokens in terminal output: absolute (/etc/hosts, ~/src), explicitly
- * relative (./x, ../x), nested relative (src/app.ts) and bare filenames with a
- * known extension. Trailing punctuation and :line:col suffixes are trimmed by
- * the caller.
- */
-//
-// Path characters are any letter or digit, not just ASCII: a directory named
-// in Korean is a directory. That also lets a particle glued onto the end of a
-// path in a sentence (`src/app.ts에서`) into the match; the click strips such
-// a tail back off when the path as matched does not exist (see `candidates`).
-const SEG = "[\\p{L}\\p{N}_.\\-@+]";
-const PATH_RE = new RegExp(
-  `(?:~|\\.{1,2})?\\/${SEG}+(?:\\/${SEG}*)*` +
-    `|(?<![\\p{L}\\p{N}_])${SEG}+\\/${SEG}+(?:\\/${SEG}*)*` +
-    `|(?<![\\p{L}\\p{N}_.])[\\p{L}\\p{N}_\\-]+(?:\\.[\\p{L}\\p{N}_\\-]+)*\\.(?:ts|tsx|js|jsx|mjs|cjs|json|toml|ya?ml|md|txt|log|css|scss|html|py|rs|go|java|kt|swift|c|h|cpp|hpp|sh|zsh|sql|env|lock|pdf|png|jpe?g|gif|svg|webp|csv|ipynb)(?![\\p{L}\\p{N}_])`,
-  "gu",
-);
-
-/** Strip decoration the shell or an agent tends to put around a path. */
-function cleanPath(raw: string): string {
-  let p = raw.replace(/^[('"`\[*]+/, "").replace(/[)'"`\],.;:*]+$/, "");
-  // file.ts:12:3 / file.ts:12 → file.ts
-  p = p.replace(/:(\d+)(:\d+)?$/, "");
-  return p;
-}
-
-/**
- * What a matched path might really be, most literal first: as printed, then
- * with a trailing run of Hangul taken off (a particle — `에서`, `을`, `의` —
- * glued to the path in a sentence), then with sentence punctuation that the
- * particle had been hiding. The click tries each until one exists.
- */
-function candidates(p: string): string[] {
-  const out = [p];
-  const bare = p.replace(/[\u3131-\u318E\uAC00-\uD7A3]{1,4}$/u, "").replace(/[.,;:]+$/, "");
-  if (bare && bare !== p) out.push(bare);
-  return out;
-}
 
 /** The bits of xterm's internals the pod reaches into. */
 interface PodCore {
@@ -606,6 +530,10 @@ export function TerminalPod(props: IDockviewPanelProps<PodParams>) {
     path: string;
     nonce: number;
   } | null>(null);
+  // Reopening the explorer by hand returns to its folder, not the last click's.
+  useEffect(() => {
+    if (!explorerOpen) setExplorerGoto(null);
+  }, [explorerOpen]);
   const explorerCwdRef = useRef<string | null>(null);
   const homeRef = useRef<string | null>(null);
   /**
@@ -622,6 +550,13 @@ export function TerminalPod(props: IDockviewPanelProps<PodParams>) {
     busy?: boolean;
     error?: string;
   } | null>(null);
+  /** What to say about the last clicked path; clears itself. */
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!linkNote) return;
+    const t = setTimeout(() => setLinkNote(null), 3000);
+    return () => clearTimeout(t);
+  }, [linkNote]);
   /** `target:port` already offered this connection — once each, not on every reprint. */
   const offeredPortsRef = useRef<Set<string>>(new Set());
 
@@ -631,17 +566,17 @@ export function TerminalPod(props: IDockviewPanelProps<PodParams>) {
    * is already this machine's. The tunnel is recorded on the pod so the header
    * shows it and the pod can close it later.
    */
-  const openPort = async (target: string, port: number, path = "/") => {
+  const openPort = async (target: string, port: number, path = "/", scheme = "http") => {
     if (!host) {
       // A local pod printed it, so this machine can reach it as printed.
-      await openExternal(`http://${target}:${port}${path || "/"}`);
+      await openExternal(`${scheme}://${target}:${port}${path || "/"}`);
       return;
     }
     // Through the server: to its own loopback, or on to the address it
     // printed — its public IP, a box on its LAN — which the tunnel reaches
     // from the server's side whether or not this machine could directly.
     const local = await openForward(host, port, props.api.id, target);
-    await openExternal(`http://localhost:${local}${path || "/"}`);
+    await openExternal(`${scheme}://localhost:${local}${path || "/"}`);
   };
   /** Re-attaches this pod. Owned by the terminal effect, called by the banner. */
   const reconnectRef = useRef<(() => void) | null>(null);
@@ -1085,110 +1020,228 @@ export function TerminalPod(props: IDockviewPanelProps<PodParams>) {
     // ⌘/Ctrl-click a path in the output: directories open the explorer,
     // files open in the editor. Paths are only decorated while the modifier
     // is held, so normal output stays clean.
+    //
+    // Capture phase, and the mouse as well as the keyboard: xterm stops the
+    // propagation of keys it handles, so a bubbling listener can miss the ⌘
+    // going down or coming up, and every mouse event says itself whether the
+    // modifier is held.
     let modifierHeld = false;
-    const onModKey = (e: KeyboardEvent) => {
+    const onModKey = (e: KeyboardEvent | MouseEvent) => {
       modifierHeld = e.metaKey || e.ctrlKey;
     };
-    window.addEventListener("keydown", onModKey);
-    window.addEventListener("keyup", onModKey);
+    window.addEventListener("keydown", onModKey, true);
+    window.addEventListener("keyup", onModKey, true);
+    el.addEventListener("mousemove", onModKey, true);
 
     /**
-     * Turn a printed path into one that exists, or null. Absolute and `~`
-     * paths are taken as they are. A relative one is tried against, in turn:
-     * the directory the pod's program is working in (what it meant — tmux
-     * knows it), the directory the explorer is showing, and home. Each form
-     * from `candidates` is tried against each base until something is there.
+     * The first of `raws` that exists, or null. Absolute and `~` paths are
+     * taken as they are. A relative one is tried against, in turn: the
+     * directory the pod's program is working in (what it meant — tmux knows
+     * it), the directory the explorer is showing, and home. Each stat is a
+     * round trip on a remote pod, so the number of them is capped.
+     *
+     * Last, `matched` — what was recognised as a path, not a guess at a bare
+     * word — is looked for in the projects directly under the working
+     * directory: an agent started in the folder above them prints paths
+     * relative to the one it is in. `others` counts further projects that
+     * have the same path; the newest wins.
      */
     const resolvePath = async (
-      raw: string,
-    ): Promise<{ path: string; isDir: boolean } | null> => {
-      const p = cleanPath(raw);
-      if (!p) return null;
-      const home = async () => (homeRef.current ??= await fsHomeDir(host));
-      let bases: (string | null)[];
-      if (p.startsWith("/")) bases = [""];
-      else if (p.startsWith("~")) bases = [await home()];
-      else
-        bases = [
-          await tmuxPanePath(host, session).catch(() => null),
-          explorerCwdRef.current,
-          await home().catch(() => null),
-        ];
+      raws: string[],
+      matched: string | undefined,
+    ): Promise<{ path: string; isDir: boolean; others?: number } | null> => {
+      const home = async () =>
+        (homeRef.current ??= await fsHomeDir(host).catch(() => null));
+      let pane: Promise<string | null> | undefined;
       const tried = new Set<string>();
-      for (const base of bases) {
-        if (base === null) continue;
-        for (const c of candidates(p)) {
-          const rel = c.replace(/^~/, "").replace(/^\.\//, "");
-          const full = base === "" ? c : `${base.replace(/\/$/, "")}/${rel.replace(/^\//, "")}`;
-          if (tried.has(full)) continue;
-          tried.add(full);
-          const info = await fsStat(host, full).catch(() => null);
-          if (info?.exists) return { path: full, isDir: info.is_dir };
+      for (const raw of raws) {
+        const p = cleanPath(raw);
+        if (!p) continue;
+        let bases: (string | null)[];
+        if (p.startsWith("/")) bases = [""];
+        else if (/^~(\/|$)/.test(p)) bases = [await home()];
+        else {
+          pane ??= tmuxPanePath(host, session).catch(() => null);
+          bases = [await pane, explorerCwdRef.current, await home()];
         }
+        for (const base of bases) {
+          if (base === null) continue;
+          for (const c of candidates(p)) {
+            const rel = c.replace(/^~(?=\/|$)/, "").replace(/^\.\//, "");
+            const full = base === "" ? c : `${base.replace(/\/$/, "")}/${rel.replace(/^\//, "")}`;
+            if (tried.has(full)) continue;
+            if (tried.size >= 30) continue;
+            tried.add(full);
+            const info = await fsStat(host, full).catch(() => null);
+            if (info?.exists) return { path: full, isDir: info.is_dir };
+          }
+        }
+      }
+      const rel = matched && cleanPath(matched).replace(/^\.\//, "");
+      const cwd = rel && !/^(?:[/~]|\.\.\/)/.test(rel) && (await pane);
+      if (!cwd) return null;
+      for (const c of candidates(rel)) {
+        const hits = await fsFindBelow(host, cwd, c).catch(() => []);
+        const info = hits.length ? await fsStat(host, hits[0]).catch(() => null) : null;
+        if (info?.exists)
+          return { path: hits[0], isDir: info.is_dir, others: hits.length - 1 };
       }
       return null;
     };
 
+    /**
+     * One row of the buffer as text, with each code unit's cell column. A
+     * wide character (Hangul, CJK) is one code unit but two cells, so on a
+     * line with Korean before a path, string offsets would put the link
+     * several cells left of where it is drawn. `full` is whether something is
+     * printed in the last column.
+     */
+    const rowAt = (y: number) => {
+      const line = term.buffer.active.getLine(y);
+      if (!line) return null;
+      const text = line.translateToString(true);
+      const cols: number[] = [];
+      let last = -1;
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x);
+        if (!cell || cell.getWidth() === 0) continue;
+        const chars = cell.getChars();
+        if (chars && chars !== " ") last = x + cell.getWidth() - 1;
+        for (let k = 0; k < (chars || " ").length; k++) cols.push(x);
+      }
+      return { line, text, cols, full: last >= term.cols - 1 };
+    };
+
+    /**
+     * Does row y run on into row y+1? Either xterm wrapped it, or the program
+     * did: a TUI like Claude Code breaks a long word at the pane's width
+     * itself and indents the rest, so the first row reaches the last column
+     * and the next one carries on after its indent. A path split that way is
+     * only a path again once the rows are joined.
+     */
+    const runsOn = (y: number): "soft" | "hard" | null => {
+      const next = term.buffer.active.getLine(y + 1);
+      if (!next) return null;
+      if (next.isWrapped) return "soft";
+      const cur = rowAt(y);
+      if (!cur?.full || /\s$/.test(cur.text)) return null;
+      return /^\s*\S/.test(next.translateToString(true)) ? "hard" : null;
+    };
+
+    /**
+     * The text around one buffer row (0-based), with the cell each code unit
+     * is drawn in. Rows the line runs on from or into are joined first.
+     */
+    const textAround = (y0: number) => {
+      let top = y0;
+      while (top > 0 && y0 - top < 4 && runsOn(top - 1)) top--;
+      let bottom = y0;
+      while (bottom - y0 < 4 && runsOn(bottom)) bottom++;
+      let text = "";
+      const at: { x: number; y: number }[] = [];
+      for (let y = top; y <= bottom; y++) {
+        const row = rowAt(y);
+        if (!row) break;
+        let from = 0;
+        if (y > top && runsOn(y - 1) === "hard") from = row.text.search(/\S/);
+        text += row.text.slice(from);
+        for (let i = from; i < row.text.length; i++) at.push({ x: row.cols[i] ?? i, y });
+      }
+      return { text, at };
+    };
+
+    // Hover only underlines. The click is ours (below): xterm drops the link
+    // it is hovering whenever the rows under it are redrawn, and a full-screen
+    // program reporting the mouse — Claude Code — redraws on every move, so
+    // by the time the button came up there was often no link left to click.
     const linkSub = term.registerLinkProvider({
       provideLinks(lineNumber, callback) {
         if (!modifierHeld) return callback(undefined);
-        const line = term.buffer.active.getLine(lineNumber - 1);
-        const text = line?.translateToString(true) ?? "";
+        const { text, at } = textAround(lineNumber - 1);
         const links: ILink[] = [];
-        for (const m of text.matchAll(SERVER_URL_RE)) {
-          const parsed = parseServerUrl(m);
-          if (!parsed) continue;
-          const { raw, target, port, path } = parsed;
-          const start = m.index ?? 0;
+        for (const l of findLinks(text)) {
+          const s = at[l.start];
+          const e = at[l.end - 1];
+          if (!s || !e || s.y >= lineNumber || e.y < lineNumber - 1) continue;
+          const wide = term.buffer.active.getLine(e.y)?.getCell(e.x)?.getWidth() || 1;
           links.push({
-            range: {
-              start: { x: start + 1, y: lineNumber },
-              end: { x: start + raw.length, y: lineNumber },
-            },
-            text: raw,
-            activate: () => {
-              openPort(target, port, path).catch((e) =>
-                setPortPrompt({
-                  target,
-                  port,
-                  path,
-                  error: e instanceof Error ? e.message : String(e),
-                }),
-              );
-            },
-          });
-        }
-        const taken = (i: number) =>
-          links.some((l) => i >= l.range.start.x - 1 && i < l.range.end.x);
-        for (const m of text.matchAll(PATH_RE)) {
-          const raw = m[0];
-          const start = m.index ?? 0;
-          if (taken(start)) continue;
-          // `https://host/x` reads as `//host/x` to the path pattern; a path
-          // right after a scheme's colon is a URL, not a file.
-          if (/[:/]/.test(text[start - 1] ?? "")) continue;
-          links.push({
-            range: {
-              start: { x: start + 1, y: lineNumber },
-              end: { x: start + raw.length, y: lineNumber },
-            },
-            text: raw,
-            activate: async () => {
-              const found = await resolvePath(raw);
-              if (!found) return;
-              if (found.isDir) {
-                props.api.updateParameters({ explorerOpen: true });
-                setExplorerGoto({ path: found.path, nonce: Date.now() });
-              } else {
-                setEditorPath(found.path);
-                props.api.updateParameters({ editorOpen: true });
-              }
-            },
+            range: { start: { x: s.x + 1, y: s.y + 1 }, end: { x: e.x + wide, y: e.y + 1 } },
+            text: l.text,
+            activate: () => {},
           });
         }
         callback(links.length ? links : undefined);
       },
     });
+
+    const openAddress = (l: Exclude<Link, { kind: "path" }>) => {
+      if (l.kind === "web") return void openExternal(l.url).catch(() => {});
+      const { target, port, path, scheme } = l;
+      openPort(target, port, path, scheme).catch((e) =>
+        setPortPrompt({
+          target,
+          port,
+          path,
+          error: e instanceof Error ? e.message : String(e),
+        }),
+      );
+    };
+
+    /** Only the latest click may open something; a slow stat must not. */
+    let clickSeq = 0;
+    const openPath = async (raws: string[], matched: string | undefined) => {
+      const seq = ++clickSeq;
+      const found = await resolvePath(raws, matched);
+      if (disposed || seq !== clickSeq) return;
+      if (!found) {
+        // A plain word was only ever a guess; say nothing about those.
+        if (matched) setLinkNote(`Not found: ${matched}`);
+        return;
+      }
+      setLinkNote(
+        found.others
+          ? `Opened ${found.path} — ${found.others} more project${found.others > 1 ? "s have" : " has"} this path`
+          : null,
+      );
+      if (found.isDir) {
+        props.api.updateParameters({ explorerOpen: true });
+        setExplorerGoto({ path: found.path, nonce: Date.now() });
+      } else {
+        setEditorPath(found.path);
+        props.api.updateParameters({ editorOpen: true });
+      }
+    };
+
+    /** ⌘/Ctrl-click: find what is printed under the pointer and open it. */
+    const onLinkClick = (e: MouseEvent) => {
+      if (e.button !== 0 || !(e.metaKey || e.ctrlKey)) return;
+      const screen = el.querySelector(".xterm-screen");
+      if (!screen) return;
+      const r = screen.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) return;
+      const col = Math.floor(((e.clientX - r.left) / r.width) * term.cols) + 1;
+      const row = Math.floor(((e.clientY - r.top) / r.height) * term.rows);
+      const y = term.buffer.active.viewportY + row;
+      const { text, at } = textAround(y);
+      // The last code unit drawn at or before the pointer: a wide character
+      // covers the cell after its own too.
+      let index = -1;
+      at.forEach((c, i) => {
+        if (c.y === y && c.x < col) index = i;
+      });
+      const under = at[index];
+      const width = under && term.buffer.active.getLine(y)?.getCell(under.x)?.getWidth();
+      if (!under || col > under.x + (width || 1)) return;
+      const hits = findLinks(text).filter((l) => index >= l.start && index < l.end);
+      for (const l of hits) if (l.kind !== "path") return openAddress(l);
+      // A row that merely happens to end at the pane's edge was joined to an
+      // unrelated one, so what the row says by itself is tried as well.
+      const alone = rowAt(y);
+      const guesses = pathGuesses(text, index);
+      if (alone) guesses.push(...pathGuesses(alone.text, alone.cols.lastIndexOf(under.x)));
+      void openPath([...new Set(guesses)], hits[0]?.text);
+    };
+    el.addEventListener("mouseup", onLinkClick, true);
 
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const observer = new ResizeObserver(() => {
@@ -1211,8 +1264,10 @@ export function TerminalPod(props: IDockviewPanelProps<PodParams>) {
       reconnectRef.current = null;
       termRef.current = null;
       fitRef.current = null;
-      window.removeEventListener("keydown", onModKey);
-      window.removeEventListener("keyup", onModKey);
+      window.removeEventListener("keydown", onModKey, true);
+      window.removeEventListener("keyup", onModKey, true);
+      el.removeEventListener("mousemove", onModKey, true);
+      el.removeEventListener("mouseup", onLinkClick, true);
       linkSub.dispose();
       titleSub.dispose();
       clearTimeout(idleTimer);
@@ -1325,6 +1380,11 @@ export function TerminalPod(props: IDockviewPanelProps<PodParams>) {
           )}
           <div className="relative flex-1 min-h-0 bg-surface-container-lowest p-1">
             <div ref={containerRef} className="h-full w-full" />
+            {linkNote && (
+              <div className="absolute bottom-2 left-2 z-10 max-w-[80%] truncate px-2 py-1 text-[11px] font-mono bg-surface-container-high border border-surface-container-highest text-on-surface-variant">
+                {linkNote}
+              </div>
+            )}
             {/* A server just announced itself: one question, top right, out of
                 the way of the output and gone on either answer. */}
             {portPrompt && (

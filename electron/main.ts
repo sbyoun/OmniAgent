@@ -317,6 +317,9 @@ function registerHandlers() {
   ipcMain.handle("fs_stat", (_e, host: string | null, path: string) =>
     files.stat(host, path),
   );
+  ipcMain.handle("fs_find_below", (_e, host: string | null, dir: string, rel: string) =>
+    files.findBelow(host, dir, rel),
+  );
   ipcMain.handle("fs_home_dir", (_e, host: string | null) => files.homeDir(host));
   ipcMain.handle("host_stats", (_e, host: string | null) => files.hostStats(host));
 

@@ -414,6 +414,52 @@ pub async fn fs_stat(host: Option<String>, path: String) -> Result<PathInfo, Str
     }
 }
 
+/// `rel` inside each directory directly under `dir`, newest first. An agent
+/// started in a folder of projects prints paths relative to the project it is
+/// working on; one round trip answers for all of them.
+#[tauri::command]
+pub async fn fs_find_below(
+    host: Option<String>,
+    dir: String,
+    rel: String,
+) -> Result<Vec<String>, String> {
+    let base = dir.trim_end_matches('/').to_string();
+    match host {
+        None if local::OWN_FS_IS_LOCAL => {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return Ok(Vec::new());
+            };
+            let mut hits: Vec<_> = entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|name| !name.starts_with('.'))
+                .filter_map(|name| {
+                    let path = format!("{base}/{name}/{rel}");
+                    let at = std::fs::metadata(&path).ok()?.modified().ok()?;
+                    Some((at, path))
+                })
+                .collect();
+            hits.sort_by(|a, b| b.0.cmp(&a.0));
+            Ok(hits.into_iter().map(|(_, path)| path).collect())
+        }
+        host => {
+            let d = shell_quote(&dir);
+            let r = shell_quote(&rel);
+            let output = local::fs_shell(host.as_deref())
+                .arg(format!(
+                    "cd {d} && set -- && for d in */; do [ -e \"$d\"{r} ] && set -- \"$@\" \"$d\"{r}; done; [ $# -gt 0 ] && ls -1dt -- \"$@\""
+                ))
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| format!("{base}/{l}"))
+                .collect())
+        }
+    }
+}
+
 /// Default working directory for a pod's explorer: $HOME locally, `~` resolved
 /// remotely.
 #[tauri::command]

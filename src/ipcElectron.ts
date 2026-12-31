@@ -44,6 +44,7 @@ const ORDER: Record<string, string[]> = {
   fs_download: ["host", "path"],
   fs_read_base64: ["host", "path"],
   fs_stat: ["host", "path"],
+  fs_find_below: ["host", "dir", "rel"],
   fs_home_dir: ["host"],
   host_stats: ["host"],
   layout_write: ["content"],

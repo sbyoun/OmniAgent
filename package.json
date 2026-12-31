@@ -19,7 +19,8 @@
     "test:pty": "esbuild electron/pty.ts --bundle --format=esm --platform=node --external:node-pty --external:electron --outfile=dist-test/pty.mjs --log-level=error && node tests/pty-session.test.mjs",
     "test:argv": "esbuild electron/pty.ts --bundle --format=esm --platform=node --alias:node-pty=./tests/stub-node-pty.mjs --external:electron --outfile=dist-test/pty-argv.mjs --log-level=error && node tests/wsl-argv.test.mjs",
     "test:tag": "esbuild src/clientTag.ts --bundle --format=esm --outfile=dist-test/clientTag.mjs --log-level=error && node tests/client-tag.test.mjs",
-    "test": "npm run test:ime && npm run test:argv && npm run test:pty && npm run test:tag"
+    "test:links": "esbuild src/links.ts --bundle --format=esm --outfile=dist-test/links.mjs --log-level=error && node tests/links.test.mjs",
+    "test": "npm run test:links && npm run test:ime && npm run test:argv && npm run test:pty && npm run test:tag"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

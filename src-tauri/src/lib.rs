@@ -190,6 +190,7 @@ pub fn run() {
             remote_fs::fs_upload,
             remote_fs::fs_download,
             remote_fs::fs_stat,
+            remote_fs::fs_find_below,
             remote_fs::fs_read_base64,
             remote_fs::host_stats,
             forward::port_forward_open,

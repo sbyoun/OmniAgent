@@ -131,6 +131,10 @@ export const fsReadBase64 = (host: string | null, path: string) =>
 export const fsStat = (host: string | null, path: string) =>
   backend.call<PathInfo>("fs_stat", { host, path });
 
+/** `rel` inside each directory directly under `dir`: the ones that exist, newest first. */
+export const fsFindBelow = (host: string | null, dir: string, rel: string) =>
+  backend.call<string[]>("fs_find_below", { host, dir, rel });
+
 /** Copies the file into ~/Downloads and resolves with the saved path. */
 export const fsDownload = (host: string | null, path: string) =>
   backend.call<string>("fs_download", { host, path });

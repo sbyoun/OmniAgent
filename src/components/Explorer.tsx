@@ -102,23 +102,31 @@ export function Explorer({
     };
   }, [menu]);
 
+  /** Counts navigations, so a slow listing cannot replace a newer one. */
+  const navRef = useRef(0);
+  /** The `gotoPath` already acted on. */
+  const wentRef = useRef<number | undefined>(undefined);
+
   /** Show `path`; resolves false (with the error on screen) when it cannot be listed. */
   const load = useCallback(
     async (path: string): Promise<boolean> => {
+      const nav = ++navRef.current;
       setLoading(true);
       setError(null);
       try {
         const list = await fsListDir(host, path);
+        if (nav !== navRef.current) return true;
         setCwd(path);
         onCwdChange?.(path);
         rememberDir(host, path);
         setEntries(list);
         return true;
       } catch (e) {
+        if (nav !== navRef.current) return true;
         setError(String(e));
         return false;
       } finally {
-        setLoading(false);
+        if (nav === navRef.current) setLoading(false);
       }
     },
     [host],
@@ -127,14 +135,18 @@ export function Explorer({
   useEffect(() => {
     let cancelled = false;
     // Reopen where this pod left off, else where work on this machine last
-    // was, else home. A folder that has since gone falls through to home.
-    const start = initialPath ?? lastDir(host);
+    // was, else home. A folder that has since gone falls through to home. A
+    // folder ⌘-clicked while the explorer was closed is what opened it, and
+    // comes before all of those.
+    wentRef.current = gotoPath?.nonce;
+    const start = gotoPath?.path ?? initialPath ?? lastDir(host);
     void (async () => {
       if (start && (await load(start))) return;
       if (cancelled) return;
+      const nav = navRef.current;
       try {
         const home = await fsHomeDir(host);
-        if (!cancelled) await load(home);
+        if (!cancelled && nav === navRef.current) await load(home);
       } catch (e) {
         setError(String(e));
       }
@@ -151,7 +163,9 @@ export function Explorer({
 
   // External navigation request (⌘-click on a path in the terminal).
   useEffect(() => {
-    if (gotoPath) load(gotoPath.path);
+    if (!gotoPath || gotoPath.nonce === wentRef.current) return;
+    wentRef.current = gotoPath.nonce;
+    void load(gotoPath.path);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gotoPath?.nonce]);
 
