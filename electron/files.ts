@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { createWriteStream, promises as fs } from "node:fs";
 import { cpus, freemem, homedir, hostname, totalmem } from "node:os";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
+import { shell } from "electron";
 import {
   decodeConsole,
   localIsNativeWindows,
@@ -150,6 +151,18 @@ export async function createFile(host: string | null, path: string): Promise<voi
   }
   const q = shellQuote(path);
   await run(host, `test -e ${q} && echo EXISTS >&2 && exit 1; touch ${q}`, "utf8");
+}
+
+/**
+ * Delete a file or a folder with everything in it. This machine has a trash
+ * to put it in; a server does not, so there it is gone — the explorer says
+ * which before asking. A symlink is removed, never what it points to.
+ */
+export async function remove(host: string | null, path: string): Promise<void> {
+  if (!path.replace(/\/+$/, "") || /(^|\/)\.{1,2}\/*$/.test(path))
+    throw new Error(`refusing to delete ${path || "an empty path"}`);
+  if (ownFs(host)) return shell.trashItem(normalize(path));
+  await run(host, `rm -rf -- ${shellQuote(path.replace(/\/+$/, ""))}`, "utf8");
 }
 
 /** Upload raw bytes dropped onto the explorer. */

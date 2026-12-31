@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DirEntry,
   fsCreateFile,
+  fsDelete,
   fsDownload,
   fsHomeDir,
   fsListDir,
@@ -21,6 +22,12 @@ interface Props {
   /** Set by the pod's splitter and remembered with the layout. */
   width: number;
 }
+
+/**
+ * Whether deleting here can be undone. On Windows the local machine may be a
+ * WSL distro, which has no trash; promise nothing there.
+ */
+const TRASHES = !/win/i.test(navigator.platform);
 
 /**
  * The last folder the explorer showed on each machine, so a new pod on a host
@@ -73,6 +80,13 @@ export function Explorer({
     x: number;
     y: number;
     entry: DirEntry | null;
+  } | null>(null);
+  /** Awaiting a yes to delete. The full path, since the folder shown may change. */
+  const [deleting, setDeleting] = useState<{
+    name: string;
+    path: string;
+    isDir: boolean;
+    busy?: boolean;
   } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -218,6 +232,20 @@ export function Explorer({
     }
   };
 
+  const confirmDelete = async () => {
+    if (!deleting || deleting.busy) return;
+    setDeleting({ ...deleting, busy: true });
+    const nav = navRef.current;
+    const failed = await fsDelete(host, deleting.path).then(
+      () => null,
+      (e) => String(e),
+    );
+    setDeleting(null);
+    // Gone somewhere else meanwhile: that listing is not this one's to redo.
+    if (cwd && nav === navRef.current) await load(cwd);
+    if (failed) setError(failed);
+  };
+
   const onDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     clearTimeout(dragTimer.current);
@@ -360,6 +388,41 @@ export function Explorer({
           <span className="text-[10px] text-on-surface-variant">
             Drop to upload {host ? `to ${host}` : "here"}
           </span>
+        </div>
+      )}
+      {deleting && (
+        <div className="shrink-0 border-b border-surface-container-highest bg-surface-container-high px-2 py-1.5 text-[11px]">
+          <div className="text-on-surface break-all">
+            {TRASHES && !host
+              ? `Move “${deleting.name}” to the Trash?`
+              : `Permanently delete “${deleting.name}”${host ? ` from ${host}` : ""}?`}
+          </div>
+          {(deleting.isDir || !TRASHES || host) && (
+            <div className="text-outline">
+              {[
+                deleting.isDir && "Includes everything inside.",
+                !(TRASHES && !host) && "This cannot be undone.",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            </div>
+          )}
+          <div className="flex gap-2 mt-1.5">
+            <button
+              className="px-2 py-0.5 rounded bg-error/15 text-error hover:bg-error/25 disabled:opacity-50"
+              disabled={deleting.busy}
+              onClick={() => void confirmDelete()}
+            >
+              {deleting.busy ? "Deleting…" : "Delete"}
+            </button>
+            <button
+              className="px-2 py-0.5 rounded text-on-surface-variant hover:text-on-surface disabled:opacity-50"
+              disabled={deleting.busy}
+              onClick={() => setDeleting(null)}
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       <div className="flex-1 overflow-auto p-1 font-mono text-[12px] text-on-surface-variant">
@@ -532,6 +595,21 @@ export function Explorer({
             >
               Download
             </button>
+          )}
+          {menu.entry && (
+            <>
+              <div className="h-px bg-surface-container-highest my-1" />
+              <button
+                className="w-full text-left px-3 py-1.5 text-error hover:bg-surface-container-highest"
+                onClick={() => {
+                  const { name, is_dir } = menu.entry!;
+                  setMenu(null);
+                  setDeleting({ name, path: joinCwd(name), isDir: is_dir });
+                }}
+              >
+                Delete…
+              </button>
+            </>
           )}
         </div>
       )}

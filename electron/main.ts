@@ -297,6 +297,9 @@ function registerHandlers() {
     (_e, host: string | null, path: string, content: string) =>
       files.writeFile(host, path, content),
   );
+  ipcMain.handle("fs_delete", (_e, host: string | null, path: string) =>
+    files.remove(host, path),
+  );
   ipcMain.handle("fs_mkdir", (_e, host: string | null, path: string) =>
     files.mkdir(host, path),
   );

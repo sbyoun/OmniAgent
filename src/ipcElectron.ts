@@ -40,6 +40,7 @@ const ORDER: Record<string, string[]> = {
   fs_read_file: ["host", "path"],
   fs_write_file: ["host", "path", "content"],
   fs_mkdir: ["host", "path"],
+  fs_delete: ["host", "path"],
   fs_create_file: ["host", "path"],
   fs_download: ["host", "path"],
   fs_read_base64: ["host", "path"],

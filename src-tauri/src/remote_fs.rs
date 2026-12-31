@@ -125,6 +125,43 @@ pub async fn fs_mkdir(host: Option<String>, path: String) -> Result<(), String> 
     }
 }
 
+fn move_to_trash(path: &str) -> Result<(), trash::Error> {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::new();
+    // The default drives Finder by AppleScript, which asks for permission to
+    // control it and plays its sound.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete(path)
+}
+
+/// Delete a file or a folder with everything in it. This machine has a trash
+/// to put it in; a server does not, so there it is gone — the explorer says
+/// which before asking. A symlink is removed, never what it points to.
+#[tauri::command]
+pub async fn fs_delete(host: Option<String>, path: String) -> Result<(), String> {
+    let target = path.trim_end_matches('/');
+    if matches!(target.rsplit('/').next(), None | Some("" | "." | "..")) {
+        return Err(format!("refusing to delete {path:?}"));
+    }
+    match host {
+        None if local::OWN_FS_IS_LOCAL => move_to_trash(target).map_err(|e| e.to_string()),
+        host => {
+            let output = local::fs_shell(host.as_deref())
+                .arg(format!("rm -rf -- {}", shell_quote(target)))
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).to_string());
+            }
+            Ok(())
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn fs_create_file(host: Option<String>, path: String) -> Result<(), String> {
     match host {

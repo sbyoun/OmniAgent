@@ -121,6 +121,10 @@ export const fsHomeDir = (host: string | null) =>
 export const fsMkdir = (host: string | null, path: string) =>
   backend.call<void>("fs_mkdir", { host, path });
 
+/** To the trash on this machine; for good on a remote one. */
+export const fsDelete = (host: string | null, path: string) =>
+  backend.call<void>("fs_delete", { host, path });
+
 export const fsCreateFile = (host: string | null, path: string) =>
   backend.call<void>("fs_create_file", { host, path });
 

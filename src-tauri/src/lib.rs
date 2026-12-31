@@ -186,6 +186,7 @@ pub fn run() {
             remote_fs::layout_read,
             remote_fs::layout_write,
             remote_fs::fs_mkdir,
+            remote_fs::fs_delete,
             remote_fs::fs_create_file,
             remote_fs::fs_upload,
             remote_fs::fs_download,
