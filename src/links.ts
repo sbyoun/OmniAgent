@@ -80,11 +80,11 @@ const PATH_RE = new RegExp(
 );
 /**
  * A Korean particle glued to a path that ended in ASCII — `src/app.ts에서`,
- * `docs/을`. Only known particles, so `notes최종` stays whole; after Hangul
+ * `docs/을`, or a few in a row (`에서는`). Only known particles, so `notes최종` stays whole; after Hangul
  * there is no telling the two apart, and the click tries both.
  */
 const PARTICLE_RE =
-  /(?<=[A-Za-z0-9_)\]/])(?:에서|에게|에|으로|로|을|를|이|가|은|는|의|와|과|도|만|부터|까지|처럼|보다|라고|이라고|이나|나|이랑|랑|하고|입니다|이다|이며|이고|인데|인)(?:는|은|도|만|의|서|부터)?$/;
+  /(?<=[A-Za-z0-9_)\]/])(?:에서|에게|에|으로|로|을|를|이|가|은|는|의|와|과|도|만|부터|까지|처럼|보다|라고|이라고|이나|나|이랑|랑|하고|입니다|이다|이며|이고|인데|서|인){1,3}$/;
 
 /** A quoted path keeps its spaces. */
 const QUOTED_RE = /(["'`])((?:~|\.{1,2})?\/[^"'`]+|[^"'`\s][^"'`]*\/[^"'`]+)\1/g;
